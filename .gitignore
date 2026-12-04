@@ -8,5 +8,7 @@ results.txt
 260820_pres_abstract_revised.pptx
 app.py
 requirements.txt
-
-
+example_data/seg_028.csv
+example_data/seg_028.wav
+seg_006_out.csv
+.gitignore

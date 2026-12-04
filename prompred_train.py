@@ -825,6 +825,15 @@ def ordinal_probs_to_classes(probs, target_mode, class_config=None):
         return out
     raise ValueError(f"Unsupported class target mode: {target_mode}")
 
+
+def decode_class_predictions(probs, class_config):
+    if CLASS_HEAD == "ordinal":
+        return ordinal_probs_to_classes(probs, TARGET_MODE, class_config)
+    if CLASS_LABEL_SOURCE == "rater_soft":
+        return probs_to_classes(probs, TARGET_MODE, class_config)
+    return np.argmax(probs, axis=-1)
+
+
 def class_targets_to_ordinal_targets(y, target_mode):
     if target_mode == "binary":
         return (y > 0).float().unsqueeze(-1)
@@ -967,7 +976,7 @@ def visualize_file_prominence(wav_path, csv_path, predicted_ratings, save_path):
 # ==========================================
 # 7. TRAINING
 # ==========================================
-def run_seed_experiment(seed, data_map):
+def run_seed_experiment(seed, data_map, *, fold_predictions=None, boundary_seed=None):
     print(f"\n--- Starting Run for Seed {seed} ---")
     set_seed(seed)
     speakers = sorted(list(data_map.keys()))
@@ -991,7 +1000,7 @@ def run_seed_experiment(seed, data_map):
                 _collect_labels(train_data),
                 TARGET_MODE,
                 method=CLASS_BOUNDARY_METHOD,
-                seed=seed,
+                seed=seed if boundary_seed is None else boundary_seed,
                 min_count_per_class=THRESHOLD_MIN_COUNT_PER_CLASS,
             )
             print(f"  {test_spk}: learned thresholds={class_config['thresholds']}")
@@ -1101,34 +1110,38 @@ def run_seed_experiment(seed, data_map):
         model.eval()
         all_preds = []
         all_targets = []
+        ensemble_outputs = []
         os.makedirs("plots", exist_ok=True)
         with torch.no_grad():
             for idx, (frames, scalars, y, lens, wavs, csvs) in enumerate(test_loader):
                 frames, scalars = frames.to(DEVICE), scalars.to(DEVICE)
                 outputs = model(frames, scalars, lens)
                 curr_len = lens[0].item()
+                word_outputs = outputs[0, :curr_len]
                 if TARGET_MODE == "regression":
-                    p_np = outputs[0, :curr_len].cpu().numpy()
+                    prediction_values = word_outputs.cpu().numpy()
+                    p_np = prediction_values
                 else:
                     if CLASS_HEAD == "ordinal":
-                        probs_np = torch.sigmoid(outputs[0, :curr_len]).cpu().numpy()
-                        p_np = ordinal_probs_to_classes(probs_np, TARGET_MODE, class_config)
+                        prediction_values = torch.sigmoid(word_outputs).cpu().numpy()
                     else:
-                        probs_np = torch.softmax(outputs[0, :curr_len], dim=-1).cpu().numpy()
-                        if CLASS_LABEL_SOURCE == "rater_soft":
-                            p_np = probs_to_classes(probs_np, TARGET_MODE, class_config)
-                        else:
-                            p_np = np.argmax(probs_np, axis=-1)
+                        prediction_values = torch.softmax(word_outputs, dim=-1).cpu().numpy()
+                    p_np = decode_class_predictions(prediction_values, class_config)
                 if TARGET_MODE != "regression" and CLASS_LABEL_SOURCE == "rater_soft":
                     t_np = probs_to_classes(y[0, :curr_len].cpu().numpy(), TARGET_MODE, class_config)
                 else:
                     t_np = y[0, :curr_len].cpu().numpy()
                 all_preds.extend(p_np)
                 all_targets.extend(t_np)
+                if fold_predictions is not None:
+                    ensemble_outputs.extend(prediction_values)
                 if TARGET_MODE == "regression" and seed == SEEDS_TO_TEST[0] and idx == 1:
                     visualize_file_prominence(wavs[0], csvs[0], p_np, f"plots/{test_spk}_viz.png")
                 #if seed == SEEDS_TO_TEST[0]:
                 #    visualize_file_prominence(wavs[0], csvs[0], p_np, f"plots/{test_spk}_viz_{idx}.png")
+
+        if fold_predictions is not None:
+            fold_predictions[test_spk] = (np.asarray(ensemble_outputs), np.asarray(all_targets), class_config)
 
         if TARGET_MODE == "regression":
             corr, _ = pearsonr(all_targets, all_preds)
@@ -1176,7 +1189,48 @@ def run_seed_experiment(seed, data_map):
     )
     return avg_acc, avg_f1, seed_class_targets, seed_class_preds
 
-def train_full_model(seed, data_map, save_dir="models"):
+
+def report_seed_average(seed_predictions):
+    print(f"\n--- LOSO seed ensemble ({len(seed_predictions)} seeds) ---")
+    scores = []
+    pooled_targets = []
+    pooled_preds = []
+    for speaker in sorted(seed_predictions[0]):
+        predictions, targets_by_seed, configs = zip(*(result[speaker] for result in seed_predictions))
+        targets, class_config = targets_by_seed[0], configs[0]
+        if any(not np.array_equal(targets, other) for other in targets_by_seed[1:]):
+            raise ValueError(f"{speaker}: held-out targets differ across seeds")
+        if any(config != class_config for config in configs[1:]):
+            raise ValueError(f"{speaker}: class definitions differ across seeds")
+
+        averaged = np.mean(np.stack(predictions), axis=0)
+        if TARGET_MODE == "regression":
+            corr = pearsonr(targets, averaged).statistic
+            mse = np.mean((targets - averaged)**2)
+            scores.append((corr, mse))
+            print(f"  {speaker}: r={corr:.3f}, mse={mse:.4f}")
+        else:
+            classes = decode_class_predictions(averaged, class_config)
+            acc = accuracy_score(targets, classes)
+            f1 = f1_score(targets, classes, average="macro", zero_division=0)
+            bal_acc = balanced_accuracy_score(targets, classes)
+            scores.append((acc, f1))
+            pooled_targets.extend(targets)
+            pooled_preds.extend(classes)
+            print(f"  {speaker}: acc={acc:.3f}, macro_f1={f1:.4f}, balanced_acc={bal_acc:.4f}")
+
+    primary, secondary = np.mean(scores, axis=0)
+    if TARGET_MODE == "regression":
+        print(f"Seed ensemble -> Avg r: {primary:.4f} | Avg MSE: {secondary:.4f}")
+    else:
+        print(f"Seed ensemble -> Avg acc: {primary:.4f} | Avg macro F1: {secondary:.4f}")
+        print(f"Seed ensemble balanced accuracy: {balanced_accuracy_score(pooled_targets, pooled_preds):.4f}")
+        _print_confusion_matrix(
+            pooled_targets, pooled_preds, _target_to_num_classes(TARGET_MODE), title="Seed ensemble confusion matrix",
+        )
+
+
+def train_full_model(seed, data_map, save_dir="models", *, boundary_seed=None):
     print(f"\n--- Training FULL model on ALL speakers (seed={seed}) ---")
     set_seed(seed)
     os.makedirs(save_dir, exist_ok=True)
@@ -1193,7 +1247,7 @@ def train_full_model(seed, data_map, save_dir="models"):
             _collect_labels(all_data),
             TARGET_MODE,
             method=CLASS_BOUNDARY_METHOD,
-            seed=seed,
+            seed=seed if boundary_seed is None else boundary_seed,
             min_count_per_class=THRESHOLD_MIN_COUNT_PER_CLASS,
         )
         print(f"Learned full-model thresholds: {class_config['thresholds']}")
@@ -1359,6 +1413,8 @@ if __name__ == '__main__':
                         help="loso = leave-one-speaker-out eval, all = train final model on all speakers")
     parser.add_argument("--seed", type=int, default=None,
                         help="Optional single seed (otherwise uses SEEDS_TO_TEST)")
+    parser.add_argument("--seed-average", action="store_true",
+                        help="Score the LOSO seed ensemble, or share classifier boundaries across full-training checkpoints")
     parser.add_argument("--no_ssl", action="store_true",
                         help="Train a PiSh-only scalar model without Wav2Vec/VoxRex frame embeddings")
     parser.add_argument("--target", choices=["regression", "binary", "ternary"], default="regression",
@@ -1428,14 +1484,20 @@ if __name__ == '__main__':
         raise SystemExit("No data found.")
 
     seeds = [args.seed] if args.seed is not None else SEEDS_TO_TEST
+    # A classifier ensemble needs one class definition for all seeds.
+    boundary_seed = seeds[0] if args.seed_average and TARGET_MODE != "regression" else None
 
     if args.mode == "loso":
         primary_scores = []
         secondary_scores = []
         final_class_targets = []
         final_class_preds = []
+        seed_predictions = []
         for s in seeds:
-            result = run_seed_experiment(s, data_map)
+            fold_predictions = {} if args.seed_average else None
+            result = run_seed_experiment(s, data_map, fold_predictions=fold_predictions, boundary_seed=boundary_seed)
+            if fold_predictions is not None:
+                seed_predictions.append(fold_predictions)
             if TARGET_MODE == "regression":
                 primary, secondary = result
             else:
@@ -1479,8 +1541,10 @@ if __name__ == '__main__':
                 title="FINAL aggregate row-normalized confusion matrix",
             )
         print("="*30)
+        if seed_predictions:
+            report_seed_average(seed_predictions)
 
     elif args.mode == "all":
         # Train one deployable model (or several if multiple seeds)
         for s in seeds:
-            train_full_model(s, data_map, save_dir="models")
+            train_full_model(s, data_map, save_dir="models", boundary_seed=boundary_seed)

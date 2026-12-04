@@ -1,3 +1,14 @@
+---
+title: ProcuMosPP Prominence Prediction
+emoji: 🎙️
+colorFrom: blue
+colorTo: pink
+sdk: gradio
+sdk_version: 6.17.3
+app_file: app.py
+pinned: false
+---
+
 # Prosodic Cues and Modeling Strategies in Swedish Prominence Prediction
 
 ## Contents
@@ -64,6 +75,8 @@ python prompred_infer.py \
 
 See "6.5 Caveat: Fixed-Interval Inference and Silence" before using this mode on long recordings.
 
+There is a demo at https://huggingface.co/spaces/johanf/procumospp
+
 ## 1. Introduction
 This repo is the result of a study that investigates word-level prominence prediction in Swedish news speech. The goal was to predict continuous prominence ratings (scale 0-2) derived from mass crowdsourcing (20+ raters per file). We compared two pre-trained Wav2Vec 2.0 backbones, one generic and one language-specific, across three levels of architectural complexity to determine the optimal configuration for small-data prosody modeling.
 
@@ -99,7 +112,7 @@ We evaluated three incremental SSL-backed configurations, plus a PiSh-only scala
     *   **Purpose:** Tests how much prominence can be predicted from explicit prosodic cues alone.
 
 ## 3. Results
-Results are reported as the mean Pearson Correlation ($r$) and Mean Squared Error (MSE) across 5 random seeds (30–35 epochs).
+The table reports mean individual-model Pearson correlation ($r$) and mean squared error (MSE) across five random seeds (30–35 epochs).
 
 | Model Backbone | Configuration | Correlation ($r$) | MSE | Analysis |
 | :--- | :--- | :--- | :--- | :--- |
@@ -110,6 +123,15 @@ Results are reported as the mean Pearson Correlation ($r$) and Mean Squared Erro
 | | **AWM** | 0.7046 | 0.0440 | Moderate improvement. |
 | | **PiSh** | 0.7238 | 0.0416 | **Significant gain**. Explicit features compensate for lack of language knowledge. |
 | **No SSL backbone** | **PiSh-only (`--no_ssl`)** | 0.6622 | 0.0525 | Explicit prosodic features alone are informative, but substantially below SSL-backed models. |
+
+### Five-seed prediction ensemble
+
+The ensemble was evaluated on the five original speakers with LOSO and 35 epochs per fit. Within each fold, the five models used seeds 42, 100, 555, 1234, and 2025 and trained on the same four speakers. Their predictions were averaged word by word before scoring the held-out speaker. The table averages the scores across the five speakers.
+
+| Regression configuration | Mean individual $r$ ↑ | Ensemble $r$ ↑ | Mean individual MSE ↓ | Ensemble MSE ↓ |
+| :--- | ---: | ---: | ---: | ---: |
+| VoxRex + PiSh | 0.7987 | **0.8200** | 0.0311 | **0.0274** |
+| PiSh-only | 0.6622 | **0.6660** | 0.0525 | **0.0516** |
 
 ## 4. Discussion
 
@@ -190,6 +212,14 @@ Run LOSO evaluation (default mode):
 ```bash
 python prompred_train.py --mode loso
 ```
+
+Add `--seed-average` to report the ensemble alongside the individual-seed scores.
+
+```bash
+python prompred_train.py --mode loso --seed-average
+```
+
+The flag also works with `--no_ssl` and with binary or ternary classification. Classifier models share a class definition fitted on the training speakers within each fold. The script averages their probabilities before choosing a class for each word.
 
 Run a PiSh-only scalar baseline without Wav2Vec/VoxRex embeddings:
 
@@ -348,6 +378,13 @@ Train final model on all speakers and save checkpoint(s) to `models/`:
 python prompred_train.py --mode all
 ```
 
+For ensemble inference, train on all speakers with `--mode all --seed-average` and omit `--seed` to save one checkpoint per configured seed. For classifiers, the flag gives all checkpoints the same learned class boundaries.
+
+```bash
+python prompred_train.py --mode all --seed-average
+python prompred_train.py --mode all --seed-average --target ternary --class_boundary_method gmm
+```
+
 Single-seed full training:
 
 ```bash
@@ -374,7 +411,7 @@ Outputs:
 
 Required inputs:
 
-- `--checkpoint`: trained `.pt` checkpoint (for example from `models/`)
+- `--checkpoint`: trained `.pt` checkpoint from `models/`. Repeat the option for ensemble inference.
 - either `--wav` (single-file mode) or `--input_dir` (batch directory mode)
 
 Optional:
@@ -410,6 +447,23 @@ python prompred_infer.py \
   --out_csv example_data/seg_006_pred.csv \
   --praat
 ```
+
+To run the regression ensemble, pass the five checkpoints created by `--mode all --seed-average`.
+
+```bash
+python prompred_infer.py \
+  --checkpoint models/prom_model_full_seed42.pt \
+  --checkpoint models/prom_model_full_seed100.pt \
+  --checkpoint models/prom_model_full_seed555.pt \
+  --checkpoint models/prom_model_full_seed1234.pt \
+  --checkpoint models/prom_model_full_seed2025.pt \
+  --wav example_data/seg_006.wav \
+  --csv example_data/seg_006.csv \
+  --out_csv example_data/seg_006_ensemble_pred.csv
+```
+
+Inference extracts features once per recording and applies each checkpoint's own scalers. It averages the regression scores or, for classifiers, the probabilities before choosing a class. Ensemble checkpoints must use compatible feature settings and target definitions. For a classifier ensemble, pass the checkpoint files produced by the same classifier training command.
+
 Example with automatic sliding windows (no CSV):
 
 ```bash

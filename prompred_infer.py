@@ -619,6 +619,31 @@ def _librosa_vad_mask(
             mask[i0:i1] = True
     return mask
 
+
+@torch.no_grad()
+def average_predictions(frames, scalars, members, device, use_raw_pitch, target_mode, class_head):
+    shared_frames = torch.tensor(frames, dtype=torch.float32, device=device).unsqueeze(0)
+    lengths = torch.tensor([len(frames)], dtype=torch.long, device=device)
+    predictions = []
+    for model, scalar_scaler, frame_scaler in members:
+        scalars_norm = scalar_scaler.transform(scalars.copy()).astype(np.float32)
+        scalars_t = torch.tensor(scalars_norm, dtype=torch.float32, device=device).unsqueeze(0)
+        frames_t = shared_frames
+        if use_raw_pitch and frame_scaler is not None:
+            frames_norm = frames.copy()
+            frames_norm[:, :, -1] = frame_scaler.transform(
+                frames_norm[:, :, -1].reshape(-1, 1)
+            ).reshape(frames.shape[:2])
+            frames_t = torch.tensor(frames_norm, dtype=torch.float32, device=device).unsqueeze(0)
+
+        outputs = model(frames_t, scalars_t, lengths).squeeze(0)
+        if target_mode != "regression":
+            outputs = torch.sigmoid(outputs) if class_head == "ordinal" else torch.softmax(outputs, dim=-1)
+        predictions.append(outputs.cpu().numpy())
+
+    return predictions[0] if len(predictions) == 1 else np.mean(np.stack(predictions), axis=0)
+
+
 def run_inference_for_file(
     wav_path,
     csv_path,
@@ -641,6 +666,7 @@ def run_inference_for_file(
     out_csv_override=None,
     inplace=False,
     batch_mode=False,
+    ensemble_members=(),
 ):
     # ----- Build segments -----
     if csv_path:
@@ -668,38 +694,23 @@ def run_inference_for_file(
     if len(labels) == 0:
         raise RuntimeError(f"No valid segments extracted: {wav_path}")
 
-    # ----- Normalize (same as training) -----
-    scalars_arr = scalars_arr[:, :scalar_dim]
-    scalars_norm = scalar_scaler.transform(scalars_arr).astype(np.float32)
-
-    frames_norm = frames_arr.copy()
-    if use_ssl and use_raw_pitch and frame_scaler is not None:
-        n_items, n_frames, _ = frames_norm.shape
-        frames_norm[:, :, -1] = frame_scaler.transform(
-            frames_norm[:, :, -1].reshape(-1, 1)
-        ).reshape(n_items, n_frames)
-
-    # ----- Build tensors for model -----
-    frames_t = torch.tensor(frames_norm, dtype=torch.float32).unsqueeze(0).to(device)
-    scalars_t = torch.tensor(scalars_norm, dtype=torch.float32).unsqueeze(0).to(device)
-    lengths_t = torch.tensor([frames_norm.shape[0]], dtype=torch.long).to(device)
-
-    # ----- Predict -----
-    with torch.no_grad():
-        outputs = model(frames_t, scalars_t, lengths_t)
-        if target_mode == "regression":
-            preds = outputs.squeeze(0).cpu().numpy()
-            probs = None
-            pred_class = None
-        elif class_head == "ordinal":
-            ordinal_probs = torch.sigmoid(outputs.squeeze(0)).cpu().numpy()
-            pred_class = ordinal_probs_to_classes(ordinal_probs, target_mode, class_config)
-            probs = ordinal_probs_to_class_probs(ordinal_probs, target_mode)
-            preds = pred_class.astype(np.float32)
-        else:
-            probs = torch.softmax(outputs.squeeze(0), dim=-1).cpu().numpy()
-            pred_class = probs_to_classes(probs, target_mode, class_config)
-            preds = pred_class.astype(np.float32)
+    members = ((model, scalar_scaler, frame_scaler), *ensemble_members)
+    averaged = average_predictions(
+        frames_arr, scalars_arr[:, :scalar_dim], members, device, use_ssl and use_raw_pitch,
+        target_mode, class_head,
+    )
+    if target_mode == "regression":
+        preds = averaged
+        probs = None
+        pred_class = None
+    elif class_head == "ordinal":
+        pred_class = ordinal_probs_to_classes(averaged, target_mode, class_config)
+        probs = ordinal_probs_to_class_probs(averaged, target_mode)
+        preds = pred_class.astype(np.float32)
+    else:
+        probs = averaged
+        pred_class = probs_to_classes(probs, target_mode, class_config)
+        preds = pred_class.astype(np.float32)
 
     # ----- Optional non-speech mitigation (energy mask / VAD / smoothing) -----
     final_mask = np.ones((T_total,), dtype=bool)
@@ -869,9 +880,87 @@ def run_inference_for_file(
 # ------------------------------------------------------------
 # Main inference
 # ------------------------------------------------------------
+def load_checkpoint(path, device):
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    cfg = ckpt.get("config", {})
+
+    W2V_MODEL_NAME = cfg.get("W2V_MODEL_NAME", "facebook/wav2vec2-base-960h")
+    USE_SSL = bool(cfg.get("USE_SSL", True))
+    USE_RAW_PITCH = bool(cfg.get("USE_RAW_PITCH", False))
+    USE_PITCH_SHAPE = bool(cfg.get("USE_PITCH_SHAPE", True))
+    USE_SCALARS = bool(cfg.get("USE_SCALARS", True))
+    USE_ATTENTION = bool(cfg.get("USE_ATTENTION", True))
+    USE_MAX_POOLING = bool(cfg.get("USE_MAX_POOLING", True))
+
+    MAX_FRAMES_PER_WORD = int(cfg.get("MAX_FRAMES_PER_WORD", 50))
+    if "FRAME_DIM" in cfg:
+        FRAME_DIM = int(cfg["FRAME_DIM"])
+    elif not USE_SSL:
+        FRAME_DIM = 1
+    else:
+        FRAME_DIM = int(AutoConfig.from_pretrained(W2V_MODEL_NAME).hidden_size + (1 if USE_RAW_PITCH else 0))
+    SCALAR_DIM = int(cfg.get("SCALAR_DIM", 8))
+    HIDDEN_DIM = int(cfg.get("HIDDEN_DIM", 64))
+    NUM_LAYERS = int(cfg.get("NUM_LAYERS", 1))
+    DROPOUT = float(cfg.get("DROPOUT", 0.3))
+    OUTPUT_SCALE = float(cfg.get("OUTPUT_SCALE", cfg.get("output_scale", 3.0)))  # default matches your current training
+    TARGET_MODE = cfg.get("TARGET_MODE", "regression")
+    CLASS_CONFIG = cfg.get("CLASS_CONFIG", None)
+    CLASS_HEAD = cfg.get("CLASS_HEAD", "softmax")
+
+    if TARGET_MODE != "regression" and not CLASS_CONFIG:
+        raise SystemExit(f"{path}: classifier checkpoint is missing CLASS_CONFIG.")
+    if TARGET_MODE == "regression":
+        default_output_dim = 1
+    elif CLASS_HEAD == "ordinal":
+        default_output_dim = int(CLASS_CONFIG["num_classes"]) - 1
+    else:
+        default_output_dim = int(CLASS_CONFIG["num_classes"])
+    OUTPUT_DIM = int(cfg.get("OUTPUT_DIM", default_output_dim))
+
+    scalar_scaler = ckpt["scalar_scaler"]
+    frame_scaler = ckpt.get("frame_scaler", None)
+
+    model = ProminencePredictor(
+        frame_dim=FRAME_DIM,
+        scalar_dim=SCALAR_DIM,
+        hidden_dim=HIDDEN_DIM,
+        num_layers=NUM_LAYERS,
+        dropout=DROPOUT,
+        use_attn=USE_ATTENTION,
+        use_max=USE_MAX_POOLING,
+        output_scale=OUTPUT_SCALE,
+        output_dim=OUTPUT_DIM,
+        target_mode=TARGET_MODE,
+        use_ssl=USE_SSL,
+    ).to(device)
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+
+    settings = {
+        "w2v_model_name": W2V_MODEL_NAME if USE_SSL else None,
+        "frame_dim": FRAME_DIM,
+        "output_dim": OUTPUT_DIM,
+        "output_scale": OUTPUT_SCALE if TARGET_MODE == "regression" else None,
+        "use_ssl": USE_SSL,
+        "use_raw_pitch": USE_RAW_PITCH,
+        "use_pitch_shape": USE_PITCH_SHAPE,
+        "use_scalars": USE_SCALARS,
+        "max_frames_per_word": MAX_FRAMES_PER_WORD,
+        "scalar_dim": SCALAR_DIM,
+        "target_mode": TARGET_MODE,
+        "class_config": CLASS_CONFIG if TARGET_MODE != "regression" else None,
+        "class_head": CLASS_HEAD if TARGET_MODE != "regression" else "softmax",
+    }
+    return (model, scalar_scaler, frame_scaler), settings
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True, help="Saved .pt checkpoint from training (--mode all)")
+    ap.add_argument(
+        "--checkpoint", action="append", required=True,
+        help="Saved .pt checkpoint from training (--mode all); repeat to average predictions",
+    )
     ap.add_argument("--wav", default=None, help="Single wav file")
     ap.add_argument("--input_dir", default=None, help="Recursively process wav/csv pairs under this directory")
     ap.add_argument("--csv", default=None, help="Optional CSV: start,end,word,rating (no header)")
@@ -902,49 +991,21 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # ----- Load checkpoint -----
-    ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
-    cfg = ckpt.get("config", {})
-
-    W2V_MODEL_NAME = cfg.get("W2V_MODEL_NAME", "facebook/wav2vec2-base-960h")
-    USE_SSL = bool(cfg.get("USE_SSL", True))
-    USE_RAW_PITCH = bool(cfg.get("USE_RAW_PITCH", False))
-    USE_PITCH_SHAPE = bool(cfg.get("USE_PITCH_SHAPE", True))
-    USE_SCALARS = bool(cfg.get("USE_SCALARS", True))
-    USE_ATTENTION = bool(cfg.get("USE_ATTENTION", True))
-    USE_MAX_POOLING = bool(cfg.get("USE_MAX_POOLING", True))
-
-    MAX_FRAMES_PER_WORD = int(cfg.get("MAX_FRAMES_PER_WORD", 50))
-    if "FRAME_DIM" in cfg:
-        FRAME_DIM = int(cfg["FRAME_DIM"])
-    elif not USE_SSL:
-        FRAME_DIM = 1
-    else:
-        FRAME_DIM = int(AutoConfig.from_pretrained(W2V_MODEL_NAME).hidden_size + (1 if USE_RAW_PITCH else 0))
-    SCALAR_DIM = int(cfg.get("SCALAR_DIM", 8))
-    HIDDEN_DIM = int(cfg.get("HIDDEN_DIM", 64))
-    NUM_LAYERS = int(cfg.get("NUM_LAYERS", 1))
-    DROPOUT = float(cfg.get("DROPOUT", 0.3))
-    OUTPUT_SCALE = float(cfg.get("OUTPUT_SCALE", cfg.get("output_scale", 3.0)))  # default matches your current training
-    TARGET_MODE = cfg.get("TARGET_MODE", "regression")
-    CLASS_CONFIG = cfg.get("CLASS_CONFIG", None)
-    CLASS_HEAD = cfg.get("CLASS_HEAD", "softmax")
-
-    if TARGET_MODE != "regression" and not CLASS_CONFIG:
-        raise SystemExit("Classifier checkpoint is missing CLASS_CONFIG.")
-    if TARGET_MODE == "regression":
-        default_output_dim = 1
-    elif CLASS_HEAD == "ordinal":
-        default_output_dim = int(CLASS_CONFIG["num_classes"]) - 1
-    else:
-        default_output_dim = int(CLASS_CONFIG["num_classes"])
-    OUTPUT_DIM = int(cfg.get("OUTPUT_DIM", default_output_dim))
-
-    scalar_scaler = ckpt["scalar_scaler"]
-    frame_scaler = ckpt.get("frame_scaler", None)
+    first, *extra_paths = args.checkpoint
+    member, settings = load_checkpoint(first, device)
+    extra_members = []
+    for path in extra_paths:
+        other_member, other_settings = load_checkpoint(path, device)
+        mismatches = [key for key, value in settings.items() if other_settings[key] != value]
+        if mismatches:
+            raise SystemExit(f"Cannot ensemble {path} with {first}: different {', '.join(mismatches)}.")
+        extra_members.append(other_member)
+    if extra_members:
+        print(f"[Info] Averaging predictions from {1 + len(extra_members)} checkpoints.")
 
     # ----- Load wav2vec2 -----
-    if USE_SSL:
+    if settings["use_ssl"]:
+        W2V_MODEL_NAME = settings["w2v_model_name"]
         print(f"[Info] Loading W2V: {W2V_MODEL_NAME}")
         processor = Wav2Vec2Processor.from_pretrained(W2V_MODEL_NAME)
         w2v_model = Wav2Vec2Model.from_pretrained(W2V_MODEL_NAME).to(device)
@@ -954,22 +1015,22 @@ def main():
         processor = None
         w2v_model = None
 
-    # ----- Build model and load weights -----
-    model = ProminencePredictor(
-        frame_dim=FRAME_DIM,
-        scalar_dim=SCALAR_DIM,
-        hidden_dim=HIDDEN_DIM,
-        num_layers=NUM_LAYERS,
-        dropout=DROPOUT,
-        use_attn=USE_ATTENTION,
-        use_max=USE_MAX_POOLING,
-        output_scale=OUTPUT_SCALE,
-        output_dim=OUTPUT_DIM,
-        target_mode=TARGET_MODE,
-        use_ssl=USE_SSL,
-    ).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
-    model.eval()
+    model, scalar_scaler, frame_scaler = member
+    inference_options = {
+        key: value
+        for key, value in settings.items()
+        if key not in {"w2v_model_name", "frame_dim", "output_dim", "output_scale"}
+    }
+    inference_options.update(
+        args=args,
+        processor=processor,
+        w2v_model=w2v_model,
+        model=model,
+        scalar_scaler=scalar_scaler,
+        frame_scaler=frame_scaler,
+        device=device,
+        ensemble_members=extra_members,
+    )
 
     if args.input_dir:
         pairs, missing_csv = discover_wav_csv_pairs(args.input_dir)
@@ -992,25 +1053,10 @@ def main():
                 run_inference_for_file(
                     wav_path=wav_path,
                     csv_path=csv_path,
-                    args=args,
-                    processor=processor,
-                    w2v_model=w2v_model,
-                    model=model,
-                    scalar_scaler=scalar_scaler,
-                    frame_scaler=frame_scaler,
-                    use_ssl=USE_SSL,
-                    use_raw_pitch=USE_RAW_PITCH,
-                    use_pitch_shape=USE_PITCH_SHAPE,
-                    use_scalars=USE_SCALARS,
-                    max_frames_per_word=MAX_FRAMES_PER_WORD,
-                    scalar_dim=SCALAR_DIM,
-                    device=device,
-                    target_mode=TARGET_MODE,
-                    class_config=CLASS_CONFIG,
-                    class_head=CLASS_HEAD,
                     out_csv_override=None,
                     inplace=args.inplace,
                     batch_mode=True,
+                    **inference_options,
                 )
                 ok += 1
             except Exception as exc:
@@ -1022,25 +1068,10 @@ def main():
         run_inference_for_file(
             wav_path=args.wav,
             csv_path=args.csv,
-            args=args,
-            processor=processor,
-            w2v_model=w2v_model,
-            model=model,
-            scalar_scaler=scalar_scaler,
-            frame_scaler=frame_scaler,
-            use_ssl=USE_SSL,
-            use_raw_pitch=USE_RAW_PITCH,
-            use_pitch_shape=USE_PITCH_SHAPE,
-            use_scalars=USE_SCALARS,
-            max_frames_per_word=MAX_FRAMES_PER_WORD,
-            scalar_dim=SCALAR_DIM,
-            device=device,
-            target_mode=TARGET_MODE,
-            class_config=CLASS_CONFIG,
-            class_head=CLASS_HEAD,
             out_csv_override=args.out_csv,
             inplace=False,
             batch_mode=False,
+            **inference_options,
         )
 
 if __name__ == "__main__":
