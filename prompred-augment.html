@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>prompred-augment</title>
+  <style>
+    :root {
+      --bg: #f5f1e8;
+      --panel: #fffdf8;
+      --border: #d8cdbd;
+      --text: #1e1a16;
+      --muted: #6b6259;
+      --user: #dbeafe;
+      --assistant: #e7f7df;
+      --thinking: #fef3c7;
+      --code: #ece7ff;
+      --shadow: 0 12px 30px rgba(56, 43, 27, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at top left, rgba(255,255,255,0.75), transparent 30%),
+        linear-gradient(180deg, #f3efe5 0%, #ede7db 100%);
+    }
+    .page {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 32px 16px 48px;
+    }
+    .header {
+      margin-bottom: 20px;
+      padding: 20px 22px;
+      background: rgba(255, 253, 248, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(8px);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-family: "IBM Plex Serif", Georgia, serif;
+      font-size: clamp(1.6rem, 3vw, 2.3rem);
+    }
+    .subtle {
+      margin: 0;
+      color: var(--muted);
+    }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin: 18px 0 24px;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font: inherit;
+      box-shadow: var(--shadow);
+    }
+    .transcript {
+      display: grid;
+      gap: 14px;
+    }
+    .is-hidden {
+      display: none !important;
+    }
+    .message {
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      background: var(--panel);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .message.user { border-left: 8px solid #60a5fa; background: linear-gradient(180deg, var(--user), #f8fbff); }
+    .message.assistant { border-left: 8px solid #65a30d; background: linear-gradient(180deg, var(--assistant), #fbfff8); }
+    .message.thinking { border-left: 8px solid #d97706; background: linear-gradient(180deg, var(--thinking), #fffdf4); }
+    .message.code { border-left: 8px solid #7c3aed; background: linear-gradient(180deg, var(--code), #faf8ff); }
+    .label {
+      display: block;
+      padding: 14px 18px 0;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .message pre {
+      margin: 0;
+      padding: 12px 18px 18px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
+      font-size: 0.95rem;
+      line-height: 1.5;
+    }
+    details > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 0 0 14px;
+    }
+    details > summary::-webkit-details-marker { display: none; }
+    details > summary .label::after {
+      content: " (collapsed)";
+      color: var(--muted);
+      font-weight: 500;
+    }
+    details[open] > summary .label::after {
+      content: " (expanded)";
+    }
+    @media (max-width: 640px) {
+      .page { padding: 20px 10px 36px; }
+      .header { padding: 16px; }
+      .message pre { font-size: 0.9rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="header">
+      <h1>prompred-augment</h1>
+      <p class="subtle">Transcript-style rendering of a Codex rollout file.</p>
+    </header>
+    <div class="toolbar">
+      <button type="button" data-view="conversation">Conversation Only</button>
+      <button type="button" data-view="user">User Only</button>
+      <button type="button" data-target="thinking">Toggle Thinking</button>
+      <button type="button" data-target="code">Toggle Code Output</button>
+    </div>
+    <section class="transcript">
+      <section class="message user">
+      <div class="label">User</div>
+      <pre>Hi, in this dir we have a dev version of ProcuMosPP, a system for prediction of prominence. The full procumospp repo is in subdir ProcuMosPP. data is in subdir data, where we hava training data from five speakers. The ProcuMosPP/README.md has more info.
+
+The training script is prompred_train.py, which we can run as
+
+% bin/python prompred_train.py --mode loso --seed 42
+
+for leave-one-speaker-out training and evaluation on a specific seed, or without the -seed to run with 5 different seeds.
+
+The evaluation over five seeds currently is correlation and mse, where we achieve 0.7987 and 0.0311, respectively.
+
+What I would like to do is to test if adding some more data through self-supervision will help.
+
+The idea then is to train models in loso fashion, then for each model, make predictions on another data set (where we don&#x27;t have values). Then add this data to the 4 speakers in the training set, retrain and retest on the fifth, still held-out, speaker. and check if there are perfomance gains.
+
+For this turn, just confirm you are on par with this. Sounds feasible? I will introduce the &#x27;other&#x27; data in the next turn.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Yes, that’s feasible. For each seed and held-out speaker, train the baseline on the other four speakers, use that model to assign pseudo-labels to the additional data, then retrain on the four speakers’ labeled data plus the pseudo-labeled data. Evaluate both models on the same held-out speaker and compare correlation and MSE across the same folds and seeds.
+
+The main thing to check when you introduce the additional dataset is whether it contains any of the five evaluation speakers. If it does, we’ll exclude the held-out speaker’s recordings from the pseudo-labeling pool for that fold.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Thanks for the heads-up, it&#x27;s different data, it does not contain any of the gold-standard speakers. The data is in ~/data/dev/swediaclassif/swedia_test_set_private/data and subdirs.
+
+The subdirs are in the format Region/Landscape/Village and in each Village dir there are four (maybe not in all dirs) wav files, older/younger, male/female, about half a minute each. Total &gt; 400 speakers, variation in region, gender and age, so should be decent coverage.
+
+These are accompanied with json and txt, which are whisper transcriptions. Unfortunately, this was not run to obtain timestamps, which we need to use it for the ProcuMosPP training we have in mind (ProcuMosPP can actually be used without timestamps, but this is not what we want to test now). So we need to run whisperx first to get word-level timestamps. Whisperx is in ~/data/dev/whpipe
+
+there is a script for Swedish that you can run like this (paths relative to ~/data/dev/whpipe)
+
+../bin/python ekot-rixvox-whisperx-split.py --align_model &#x27;KBLab/wav2vec2-large-voxrex-swedish&#x27;
+
+So the first task is to run whisperx on the swedia material and produce procumossp compatible &#x27;base&#x27; files, basically start, end, word, like this
+
+start_time,end_time,word
+0.922,1.161,Jag
+1.181,1.362,kommer
+1.402,1.735,ihåg
+1.802,1.918,att
+2.088,2.263,när
+2.303,2.383,vi
+2.423,2.563,hade
+2.643,3.084,skördat
+
+put these csv files in a subdir of this directory (not the swedia_test_set_private dir)</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Generated **428 ProcuMosPP base CSVs** with **66,381 word intervals** in [data-swedia/base](/home/johanf/data/dev/prompred/data-swedia/base). The CSV paths mirror the source’s `Region/Landscape/Village` hierarchy and use the header `start_time,end_time,word`.
+
+The CSVs use fresh WhisperX `large-v3` transcriptions aligned with `KBLab/wav2vec2-large-voxrex-swedish`. I chose fresh transcriptions after the pilot alignment of the existing text produced low-confidence timings.
+
+ProcuMosPP loaded all 428 CSVs successfully. Every exported interval had positive duration, was in chronological order, and fell within its recording to millisecond precision.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>how many words are there in the &#x27;original&#x27; procumospp material (all five speakers)?</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The original ProcuMosPP dataset has **1,828 labeled word tokens** across 130 recordings from five speakers. The counts match the LOSO training cache.
+
+| Speaker | Word tokens |
+|---|---:|
+| `spk1` | 260 |
+| `spk2` | 311 |
+| `spk3` | 591 |
+| `spk4` | 340 |
+| `spk5` | 326 |</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Great! So the next step is to do a small test: train a model (only use one seed) on four of the procumospp speakers, test on the fifth, then predict/infer values on the swedia material (keep these files separate from the base files), then retrain with the four + swedia. Then test on the fifth speaker again and compare. I think we should start small, so we get a quick indication. Start by adding one village from each Region, should be 16 speakers (4 from each village).</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Adding Swedia pseudo-labels slightly improved correlation but increased prediction error on the held-out speaker.
+
+| Training data | Pearson r ↑ | MSE ↓ |
+|---|---:|---:|
+| Four original speakers, 1,502 labeled words | 0.7994 | 0.0344 |
+| Same four speakers + 2,482 Swedia pseudo-labels | 0.8022 | 0.0370 |
+| Change | +0.0027 | +0.0026 |
+
+Both models trained from scratch with seed 42 for 35 epochs and were evaluated on the same 326 words from `spk5`. The 16 Swedia speakers came from Dragsfjard, Hallevik, Anundsjo, and Alvdalen, one village per region.
+
+I verified both checkpoints against the reported scores and checked all 16 [pseudo-label CSVs](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5/pseudo_labels) against their base files. The full metrics and recording list are in [results.json](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5/results.json).</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>hmm, interesting! let&#x27;s add one more village from each region, so 32 speakers total.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>With **32 Swedia speakers**, both metrics improved over the gold-only baseline on the held-out speaker.
+
+| Training data | Swedia pseudo-labels | Pearson r ↑ | MSE ↓ |
+|---|---:|---:|---:|
+| Four original speakers | 0 | 0.79945 | 0.03440 |
+| Original + 16 Swedia speakers | 2,482 | 0.80218 | 0.03700 |
+| Original + 32 Swedia speakers | 4,804 | **0.80509** | **0.03382** |
+
+The 32-speaker run gained **0.00564** in Pearson r and lowered MSE by **1.7%** versus the baseline. This is one fold with seed 42, evaluated on the same 326 words from `spk5`.
+
+I reused the original teacher and the first 16 pseudo-label CSVs, then added Houtskar, Jamshog, Bjurholm, and Grangarde. I verified the expanded checkpoint’s scores and all 32 CSVs. [Full results](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5_32/results.json) · [Pseudo-label CSVs](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5_32/pseudo_labels)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Well, I&#x27;d say nice! Still a bit marginal and preliminary, but encouraging nevertheless! Let&#x27;s try a geographically constrained set; all the five procumospp speakers are likely from the east Svealand region. So use the four landscapes closest to that area: Närke, Södermanland, Uppland, Västmanland (13 villages, ~52 speakers). This would sort of test dialect/geographical proximity.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The eastern Svealand run had the **lowest MSE** of the pilots so far. Its Pearson correlation was essentially unchanged from the gold-only baseline.
+
+| Training data | Swedia pseudo-labels | Pearson r ↑ | MSE ↓ |
+|---|---:|---:|---:|
+| Four original speakers | 0 | 0.79945 | 0.03440 |
+| Original + 16 Swedia speakers across four regions | 2,482 | 0.80218 | 0.03700 |
+| Original + 32 Swedia speakers across four regions | 4,804 | **0.80509** | 0.03382 |
+| Original + 52 eastern Svealand speakers | 8,313 | 0.79961 | **0.03336** |
+
+The eastern subset covered all 13 villages in Närke, Södermanland, Uppland, and Västmanland. I reused the seed-42 teacher and evaluated on the same 326 `spk5` words. MSE fell **3.0%** relative to the baseline. Since the eastern run also used more pseudo-labeled words, this comparison cannot isolate the effect of geographic proximity.
+
+[Full results](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5_east_svealand/results.json) · [Pseudo-label CSVs](/home/johanf/data/dev/prompred/data-swedia/pilot_seed42_spk5_east_svealand/pseudo_labels)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>i&#x27;d take this as it makes no sense to restrict the swedia samples geographically. Use the 32 set and do loso. So for each procumospp speaker, train on the other four, eval on the fifth, then predict on the 32 Swedia, retrain on 32 + four, then reeval on the fifth. Then average over the five.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Adding the 32 Swedia speakers gave a small average gain across the five LOSO folds. **Mean Pearson r rose from 0.79082 to 0.79306, and mean MSE fell from 0.03237 to 0.03196** (1.3%).
+
+| Held-out speaker | Baseline r | + Swedia r | Baseline MSE | + Swedia MSE |
+|---|---:|---:|---:|---:|
+| `spk1` | 0.80381 | 0.80446 | 0.03118 | 0.03133 |
+| `spk2` | 0.79971 | 0.80742 | 0.03051 | 0.02888 |
+| `spk3` | 0.73721 | 0.72831 | 0.04336 | 0.04343 |
+| `spk4` | 0.81391 | 0.82002 | 0.02242 | 0.02235 |
+| `spk5` | 0.79945 | 0.80509 | 0.03440 | 0.03382 |
+| **Five-fold mean** | **0.79082** | **0.79306** | **0.03237** | **0.03196** |
+
+Correlation improved in four of five folds, and MSE improved in three. Each fold used seed 42 and generated its own 4,804 pseudo-labels from the teacher trained on that fold’s four original speakers. I verified the scores from all ten saved checkpoints.
+
+[Full results](/home/johanf/data/dev/prompred/data-swedia/loso_seed42_swedia32/results.json) · [Per-fold checkpoints and pseudo-labels](/home/johanf/data/dev/prompred/data-swedia/loso_seed42_swedia32)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>a useful test is if we train on *swedia only*, so for each fold use only that fold&#x27;s pseudo-labels, and predict/compare on the left out. Not sure what this is called, but it would be training on *only* the pseudo-labels but still testing on unseen gold standard.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Swedia-only training scored worse than the gold-only baseline on **both metrics in all five folds**. Mean Pearson r fell by **0.09050**, and mean MSE rose by **68.7%**.
+
+| Student training data | Mean Pearson r ↑ | Mean MSE ↓ |
+|---|---:|---:|
+| Four gold speakers | 0.79082 | 0.03237 |
+| Four gold speakers + Swedia pseudo-labels | **0.79306** | **0.03196** |
+| Swedia pseudo-labels only | 0.70032 | 0.05461 |
+
+This is **pseudo-label-only student training**, a form of teacher–student distillation. In each seed-42 fold, the teacher learned from four gold speakers. The fresh student trained only on that teacher’s 4,804 Swedia predictions and was evaluated against the fifth speaker’s gold ratings. I verified the held-out scores from all five saved checkpoints.
+
+[Per-speaker results](/home/johanf/data/dev/prompred/data-swedia/loso_seed42_swedia32_pseudo_only/results.json) · [Checkpoints](/home/johanf/data/dev/prompred/data-swedia/loso_seed42_swedia32_pseudo_only)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>ok, student-only is much worse, we&#x27;ll leave that. we should now repeat the 32-swedia loso with the five different seeds in train and compare, let&#x27;s see if it beats the 5-seed best of 0.7987	and 0.0311.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The 32-speaker Swedia augmentation **fell short of the historical five-seed benchmark on both metrics**. Against the gold-only baseline rerun alongside it, mean correlation was essentially unchanged and MSE fell by **1.3%**.
+
+| Five-seed LOSO result | Pearson r ↑ | MSE ↓ |
+|---|---:|---:|
+| Historical benchmark | **0.79870** | **0.03110** |
+| Gold-only paired baseline | 0.79335 | 0.03235 |
+| Gold + 32 Swedia speakers | 0.79339 | 0.03193 |
+
+Swedia improved correlation in 12 of 25 seed-fold pairs and lowered MSE in 15. Most of the average MSE gain came from seed 1234.
+
+The paired runs reset the seed before each fit, as in the pilot. The original LOSO script sets it once per five-fold run, so the paired baseline is the direct comparison for the effect of adding Swedia. I verified the scores from all 50 checkpoints. [Per-seed and per-fold results](/home/johanf/data/dev/prompred/data-swedia/loso_swedia32_five_seeds/results.json)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Sorry, I am a little confused what we are comparing. When I run 
+
+bin/python prompred_train.py --mode loso
+
+(so without swedia augmentation)
+
+the results are this:
+
+--- Starting Run for Seed 42 ---                                                   
+  spk1: r=0.804, mse=0.0312                                                        
+  spk2: r=0.784, mse=0.0310                                                        
+  spk3: r=0.765, mse=0.0390                                                        
+  spk4: r=0.828, mse=0.0208                                                        
+  spk5: r=0.801, mse=0.0336                                                        
+Seed 42 -&gt; Avg r: 0.7963 | Avg MSE: 0.0311             
+                                                                                   
+--- Starting Run for Seed 100 ---                                                  
+  spk1: r=0.811, mse=0.0303                                                        
+  spk2: r=0.795, mse=0.0294                                                                                                                                           
+  spk3: r=0.773, mse=0.0366                                                        
+  spk4: r=0.817, mse=0.0214                                                        
+  spk5: r=0.803, mse=0.0329                                                        
+Seed 100 -&gt; Avg r: 0.7997 | Avg MSE: 0.0301                      
+                                                                                   
+--- Starting Run for Seed 555 ---                                                  
+  spk1: r=0.813, mse=0.0323                                                        
+  spk2: r=0.791, mse=0.0359                                                                                                                                           
+  spk3: r=0.757, mse=0.0396                                                                                                                                           
+  spk4: r=0.833, mse=0.0229                                                                                                                                           
+  spk5: r=0.806, mse=0.0326                                                        
+Seed 555 -&gt; Avg r: 0.8000 | Avg MSE: 0.0327                       
+                                                                                   
+--- Starting Run for Seed 1234 ---                                                 
+  spk1: r=0.784, mse=0.0342                                                        
+  spk2: r=0.797, mse=0.0296                                                        
+  spk3: r=0.774, mse=0.0360                                                        
+  spk4: r=0.839, mse=0.0190                                                                                                                                           
+  spk5: r=0.805, mse=0.0341                                                        
+Seed 1234 -&gt; Avg r: 0.7997 | Avg MSE: 0.0306                                       
+                                                                                   
+--- Starting Run for Seed 2025 ---                                                 
+  spk1: r=0.824, mse=0.0286
+  spk2: r=0.800, mse=0.0295
+  spk3: r=0.745, mse=0.0415
+  spk4: r=0.815, mse=0.0219
+  spk5: r=0.804, mse=0.0329
+Seed 2025 -&gt; Avg r: 0.7977 | Avg MSE: 0.0309
+
+==============================
+FINAL RESULTS (35 Epochs)
+Feature Fusion=True, Enhanced Head &amp; Optimization=True
+Correlation: 0.7987 (std 0.0014)
+MSE:         0.0311 (std 0.0009)
+==============================
+
+but the baselines in loso_swedia32_five_seeds do not correspond to this. So what are those?</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The baselines in `loso_swedia32_five_seeds` are **gold-only control models trained by the Swedia experiment script**. Each trained on four original speakers and was tested on the fifth. I used the same five seed values as `prompred_train.py`, but I reset the seed before **each model fit**. Your standard command sets the seed **once per five-fold run**, so later folds inherit the random state left by earlier folds. That changes both model initialization and minibatch order.
+
+You can see where the runs diverge with seed 42. On `spk1`, the first fold, both runs give **r = 0.804** and **MSE = 0.0312** at the displayed precision. On `spk2`, your run gives **r = 0.784**, while the experiment’s gold-only control gives **r = 0.800**.
+
+So **0.7987 / 0.0311 is the baseline from your standard command**. The matched comparison I actually ran was **0.79335 / 0.03235** for gold only versus **0.79339 / 0.03193** for gold + Swedia. That shows essentially unchanged correlation and 1.3% lower MSE under the per-fit reset protocol. The effect of Swedia under the standard command’s seeding protocol remains unmeasured.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>ok, then we should perhaps run the standard command and reset before each model fit?</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>I ran the standard trainer with an opt-in reset before each LOSO fit:
+
+```bash
+bin/python prompred_train.py --mode loso --reset-seed-per-fold
+```
+
+It produced **Pearson r = 0.7934** and **MSE = 0.0324**. All 25 fold scores and all five seed averages matched the Swedia experiment’s gold-only control to the precision printed by the CLI.
+
+That confirms the seeding change accounts for the baseline discrepancy. The Swedia comparison under the per-fold reset protocol still shows essentially unchanged correlation and 1.3% lower MSE. [Run log](/tmp/prompred-native-reset-jrw_zgce/loso.log)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>ok, but then we need to run the full loso + five seeds without reset. Or? Comment on this before running!</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Yes. To answer whether Swedia improves **your standard LOSO run**, we should run all five seeds with the standard policy of seeding once per seed run. The gold-only rerun should first reproduce your **0.7987 Pearson r / 0.0311 MSE** benchmark.
+
+For each fold, I’d save the random state immediately before fitting the gold-only teacher. The augmented model would start from that same state, giving both models identical initial weights. After the augmented fit, I’d resume the gold-only run’s random state so the extra training cannot change how the next teacher starts.
+
+That gives us a paired comparison against the standard baseline across all 25 seed-fold pairs. The per-fold-reset experiment answers the same question under a different initialization protocol.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Yes - and it&#x27;s not leaking, right. unseen gold is still unseen gold?</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Yes. The fifth speaker remains unseen **within each fold**. The teacher and its scalers are fitted on the other four gold speakers. The augmented model and its scalers are fitted on those same four speakers plus the Swedia recordings labeled by that fold’s teacher. The fifth speaker’s audio and ratings are used only for evaluation.
+
+Replaying the random state gives the two fits the same starting weights. It carries no fitted weights, scalers, or labels between folds. We’ve already used these LOSO scores to guide the broader experiment, so they’re held-out scores for each fit, while a fresh external test set would provide an independent check of the final setup.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>ok, go ahead</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Under the standard seeding protocol, adding the 32 Swedia speakers **worsened both metrics** across the five-seed LOSO run.
+
+| Training data | Mean Pearson r ↑ | Mean MSE ↓ |
+|---|---:|---:|
+| Gold only | **0.79868** | **0.03108** |
+| Gold + Swedia pseudo-labels | 0.79508 | 0.03210 |
+| Change with Swedia | −0.00360 | +0.00102 (+3.3%) |
+
+Mean MSE rose for all five seeds. Mean correlation improved for two seeds and fell for three.
+
+All 25 gold-only fold scores matched your standard log to its displayed precision. Both models in each pair started from the same random state and were evaluated on the same held-out speaker. I verified the scores from all 50 checkpoints. [Per-seed and per-fold results](/home/johanf/data/dev/prompred/data-swedia/loso_swedia32_five_seeds_standard/results.json)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>ok, so the earlier encouraging result for seed42-with-reset is basically gone. this may have implications for the idea of running with different seeds at all</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The seed-42 gain was real under per-fold resets, and it reversed under standard seeding. Under resets, adding Swedia raised Pearson r by **0.00224** and lowered MSE. Under standard seeding, the same nominal seed gave **−0.00906** in r and higher MSE. The seeding policy changes the starting conditions for the later folds, so “seed 42” alone is only part of the experimental specification.
+
+That makes **running several seeds more valuable**. A single seed gave an encouraging result that didn’t generalize across training runs. For comparing methods, I’d fix the seeding policy in advance, pair the two methods on each fold’s starting state, and report the average and spread of the paired differences across seeds.
+
+The five seeds tell us about **training variability**. They still evaluate the same five speakers, so evidence about generalization to new speakers comes from the speaker split. For this dataset and the standard training protocol, the five-seed result favors gold-only training over adding these 32 Swedia speakers.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>feel free to have a look at the training procedure. do you see any ways to improve it? if you run any evaluations, only use the original speakers, but if there are potential ways to improve the augmentation, feel free to share</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>The clearest improvement was **averaging the five gold-only models’ predictions**. On the original-speaker LOSO folds, it improved both metrics for every held-out speaker relative to the average single model. The five heads can share one VoxRex feature extraction pass.
+
+| Original-speaker LOSO | Pearson r ↑ | MSE ↓ |
+|---|---:|---:|
+| Current trainer, mean across five seeds | 0.79868 | 0.03108 |
+| Average predictions from the five seed models | **0.81997** | **0.02743** |
+| Single models with padding masked in pooling | 0.79252 | 0.03249 |
+
+The ensemble reduced MSE by **11.7%**. I tested masking because about 71% of cached word-frame slots are zero padding, and both attention and max pooling currently see those zeros. Masking alone made both scores worse, so I’d keep the current pooling for now. I ran that change in an isolated experiment. [Ensemble log](/tmp/prompred-training-review-4vw4derj/ensemble.log) · [Pooling ablation log](/tmp/prompred-training-review-4vw4derj/masked_pool.log)
+
+**For a better single model**, I’d first test ordinary MSE against the current target-weighted loss. Training upweights prominent words, while evaluation weights all words equally. I’d also test explicit dropout on the pooled word features. The configured `DROPOUT = 0.3` is inactive with the current one-layer LSTM. Select any loss, dropout, or stopping changes using inner speaker folds. [Loss implementation](/home/johanf/data/dev/prompred/prompred_train.py:418) · [LSTM configuration](/home/johanf/data/dev/prompred/prompred_train.py:357)
+
+**For augmentation**, the next test I’d favor is a gold-dominant objective with an ensemble teacher. Average the five teachers trained within each fold, use their disagreement to downweight uncertain Swedia labels, and give the pseudo-label loss its own small coefficient. The previous run added 4,804 pseudo-labels to roughly 1,200–1,600 gold words per fold. An explicit coefficient would let us test whether Swedia adds useful signal while controlling how much influence it has on training.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>But I don&#x27;t understand &quot;averaging the five gold-only models’ prediction&quot;, does this not leak? If you use the average of five models trained on four speakers, then the training has seen all the speakers right? Or do you mean you averaged over the five *seeds*? That would prob be ok!</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Yes, I averaged over the **five seeds within each held-out speaker’s fold**. For example, to score `spk3`, all five models were trained on `spk1`, `spk2`, `spk4`, and `spk5`. I averaged their five predictions for each `spk3` word, then computed correlation and MSE against the gold ratings.
+
+I repeated that separately for each held-out speaker. Every model contributing to a speaker’s prediction had that speaker excluded from training, so there’s no cross-fold leakage.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>This is already a nice improvement, thanks! Also, the ideas on target-weighted loss, dropout and ensemble teaching sound great.
+
+Let me first ask something about the augmentation, maybe I am doing it wrong? The idea came from a paper &#x27;Pitch Accent Detection improves Pretrained Automatic Speech Recognition&#x27; and the original passage was
+
+We partitioned BURNC train set into three subsets as possible hold-outs. For each hold-out subset, we used the remaining
+2/3s of the original train set to retrain a new model. We used
+each of the three models to obtain three predicted labels for each
+instance of the LS1 train set, and retained the majority class label
+of these for each instance. The prosody labelled version of LS1
+was then added to the full BURNC train set, and then checked
+over BURNC test set for performance gains. If there were gains,
+we repeated the process now with the prosody labelled LS1 as
+part of the partitioning step, replacing the labels of LS1 at each
+iteration. Otherwise the process halts. Our training process
+halted after 4 iterations.
+
+(this uses other material)
+
+and I saw that they got improvements using this technique, and tried to interpret it the best I could, but its tricky since they use labelled data, we use continuous. Could you comment on this, maybe in relation to your already suggested ensemble teacher (it sounds a bit similar to the &#x27;majority class label&#x27; they used).</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Yes. **An ensemble teacher is the continuous counterpart of the paper’s majority vote.** Your first Swedia experiment was a reasonable single-teacher version of their idea. The main difference is that their pseudo-labels came from several models, and they regenerated those labels over multiple rounds. [Sasu &amp; Schluter, §3.3 and Table 1](https://www.isca-archive.org/interspeech_2025/sasu25_interspeech.pdf#page=2)
+
+The distinction is **binary versus continuous supervision**. BURNC supplies binary pitch-accent labels, and LS1 lacks those prosodic labels. ProcuMosPP’s gold prominence ratings are continuous labels, and Swedia lacks those ratings. The paper’s majority vote combines three binary decisions into one binary target. For ProcuMosPP, the arithmetic mean combines several predictions into one continuous target and fits naturally with squared-error training. The spread of the predictions also gives us a signal for how much the teachers disagree. [Paper, §§3.1–3.3](https://www.isca-archive.org/interspeech_2025/sasu25_interspeech.pdf#page=2)
+
+For a first ensemble-teacher test, I’d use **the five gold-only seed models from the same outer fold**. If `spk3` is held out, all five teachers were trained on the same other four speakers. Average their predictions for each Swedia word, then train a fresh student on those pseudo-labels plus the four gold speakers. The paper varied the teachers’ **training subsets**. We’d vary their **seeds**, keeping all four available gold speakers in each teacher’s training set. We already know that this ensemble improves predictions on held-out gold speech. Whether it also produces better pseudo-labels on Swedia is the question the experiment would answer.
+
+I’d start with **one round** and compare single-teacher versus ensemble-teacher labels under the same student setup. After that, we could test downweighting Swedia words where the teachers disagree. The paper used BURNC test scores to decide when to stop iterating. For our LOSO setup, I’d choose any agreement threshold, loss weight, or stopping round using only the training side of each outer fold. [Paper, §3.3](https://www.isca-archive.org/interspeech_2025/sasu25_interspeech.pdf#page=2)</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>yes, could you first just update the train script so we can use the seed average? do we need to update the infer script as well?</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Added `--seed-average` to [prompred_train.py](/home/johanf/data/dev/prompred/prompred_train.py:570):
+
+```bash
+bin/python prompred_train.py --mode loso --seed-average
+```
+
+It reports the individual-seed results, then averages the five models’ **word predictions within each held-out speaker’s fold** and scores that ensemble. I verified the full run on the original speakers. The ensemble reproduced **Pearson r = 0.8200** and **MSE = 0.0274**.
+
+For LOSO evaluation, the trainer handles the averaging. For inference on new audio, `--mode all` already saves one checkpoint per seed. The current [inference script](/home/johanf/data/dev/prompred/prompred_infer.py:745) takes one checkpoint per call, so you can run it five times and average the matching word predictions. An inference update would let you do that in one command and share the VoxRex feature extraction across all five models.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>Sorry, I forgot that I earlier updated the scripts in ProcuMosPP subfolder with support for training classifiers and a PiSh-only mode. So it is that script that should have the seed-average update.</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Moved `--seed-average` to [ProcuMosPP/prompred_train.py](/home/johanf/data/dev/prompred/ProcuMosPP/prompred_train.py:1416).
+
+```bash
+cd ProcuMosPP
+../bin/python prompred_train.py --mode loso --seed-average
+```
+
+It averages predictions across seeds **within each held-out speaker’s fold**. Regression averages prominence scores. Classifiers average probabilities before decoding, using the same training-fold class definition across seeds.
+
+I verified SSL regression, PiSh-only regression, binary softmax, and ternary ordinal classification on the original speakers. SSL regression reproduced the ensemble’s **r = 0.8200** and **MSE = 0.0274**.
+
+The trainer handles LOSO averaging. An inference update would add one-command ensemble predictions on new audio.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>yes please update the ProcuMosPP inference script as well</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Updated [ProcuMosPP/prompred_infer.py](/home/johanf/data/dev/prompred/ProcuMosPP/prompred_infer.py:959). Repeat `--checkpoint` once per model:
+
+```bash
+cd ProcuMosPP
+../bin/python prompred_infer.py \
+  --checkpoint models/prom_model_full_seed42.pt \
+  --checkpoint models/prom_model_full_seed100.pt \
+  --wav recording.wav --csv words.csv
+```
+
+Inference extracts features once, applies each checkpoint’s own scalers, and averages word scores for regression or probabilities for classification. It supports both VoxRex and PiSh-only models.
+
+For classifier ensembles, train the checkpoints with `--mode all --seed-average` so they share class boundaries. I verified that workflow with all five seeds, and confirmed that single-checkpoint predictions match the previous script.</pre>
+    </section>
+<section class="message user">
+      <div class="label">User</div>
+      <pre>update ProcuMosPP/README.md with seed average results and how to train and run inference with that</pre>
+    </section>
+<section class="message assistant">
+      <div class="label">Codex</div>
+      <pre>Updated [ProcuMosPP/README.md](/home/johanf/data/dev/prompred/ProcuMosPP/README.md:127) with the verified five-seed LOSO results for VoxRex + PiSh (**r = 0.8200, MSE = 0.0274**) and PiSh-only (**r = 0.6660, MSE = 0.0516**).
+
+The README explains how to evaluate and train with `--seed-average`, run inference with all five checkpoints, and train classifiers with shared class boundaries. I checked the documented scores, checkpoint names, and example input paths.</pre>
+    </section>
+    </section>
+  </main>
+  <script>
+    const viewButtons = document.querySelectorAll('[data-view]');
+    const allMessages = document.querySelectorAll('.message');
+    let activeView = 'all';
+
+    function applyView(nextView) {
+      activeView = activeView === nextView ? 'all' : nextView;
+      allMessages.forEach((node) => {
+        const hideForConversation = activeView === 'conversation' &&
+          (node.classList.contains('thinking') || node.classList.contains('code'));
+        const hideForUser = activeView === 'user' && !node.classList.contains('user');
+        node.classList.toggle('is-hidden', hideForConversation || hideForUser);
+      });
+      viewButtons.forEach((viewButton) => {
+        viewButton.classList.toggle('is-active', viewButton.dataset.view === activeView);
+      });
+    }
+
+    document.querySelectorAll('.toolbar button').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.dataset.target) {
+          const kind = button.dataset.target;
+          document.querySelectorAll(`details.${kind}`).forEach((node) => {
+            node.open = !node.open;
+          });
+          return;
+        }
+
+        if (button.dataset.view) {
+          applyView(button.dataset.view);
+        }
+      });
+    });
+  </script>
+</body>
+</html>
